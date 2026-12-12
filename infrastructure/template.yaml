@@ -1,0 +1,158 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+
+Description: >
+  CampusFlow — Serverless AWS deployment
+  FastAPI backend on Lambda + API Gateway, DynamoDB, S3
+
+Globals:
+  Function:
+    Timeout: 60
+    MemorySize: 512
+    Runtime: python3.11
+    Environment:
+      Variables:
+        S3_BUCKET_NAME: !Ref DocumentsBucket
+        DYNAMODB_TABLE: !Ref TasksTable
+        DEMO_MODE: "false"
+        BEDROCK_REGION: "us-east-1"
+        BEDROCK_PRIMARY_MODEL: "amazon.nova-pro-v1:0"
+        BEDROCK_FALLBACK_MODEL: "anthropic.claude-3-5-sonnet-20240620-v1:0"
+        # CORS_ORIGINS must list the real CloudFront/Amplify frontend URL.
+        # Override at deploy time:  --parameter-overrides FrontendOrigin=https://your-domain.com
+        CORS_ORIGINS: !Sub "https://${FrontendOrigin}"
+
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, staging, prod]
+  FrontendOrigin:
+    Type: String
+    Default: "localhost:5173"
+    Description: >
+      Origin URL of the frontend (CloudFront/Amplify domain). Used in FastAPI CORS_ORIGINS.
+      Example: d1234abcd.cloudfront.net
+  BucketSuffix:
+    Type: String
+    Default: ""
+    Description: Optional suffix for S3 bucket name uniqueness
+
+Resources:
+  # ── S3 Bucket ───────────────────────────────────────────────
+  DocumentsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "campusflow-docs-${AWS::AccountId}-${Stage}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleteOldUploads
+            Status: Enabled
+            ExpirationInDays: 90
+
+  # ── DynamoDB Table ───────────────────────────────────────────
+  TasksTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "CampusFlowTasks-${Stage}"
+      BillingMode: PAY_PER_REQUEST
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+        - AttributeName: task_id
+          KeyType: RANGE
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: task_id
+          AttributeType: S
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      Tags:
+        - Key: Project
+          Value: CampusFlow
+        - Key: Stage
+          Value: !Ref Stage
+
+  # ── Lambda Function ──────────────────────────────────────────
+  CampusFlowFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "campusflow-api-${Stage}"
+      CodeUri: ../backend/
+      Handler: main.handler
+      Description: CampusFlow FastAPI backend
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref DocumentsBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TasksTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+                - textract:DetectDocumentText
+                - textract:AnalyzeDocument
+              Resource: "*"
+      Events:
+        ApiProxy:
+          Type: Api
+          Properties:
+            Path: /{proxy+}
+            Method: ANY
+            RestApiId: !Ref CampusFlowApi
+
+  # ── API Gateway ──────────────────────────────────────────────
+  CampusFlowApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub "campusflow-${Stage}"
+      StageName: !Ref Stage
+      Cors:
+        AllowOrigin: "'*'"
+        AllowHeaders: "'Content-Type,Authorization'"
+        AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
+
+  # ── CloudFront (optional) ────────────────────────────────────
+  # Uncomment to serve the frontend from S3 + CloudFront
+  # FrontendBucket:
+  #   Type: AWS::S3::Bucket
+  #   Properties:
+  #     WebsiteConfiguration:
+  #       IndexDocument: index.html
+  #       ErrorDocument: index.html
+
+Outputs:
+  ApiUrl:
+    Description: API Gateway endpoint URL
+    Value: !Sub "https://${CampusFlowApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}"
+    Export:
+      Name: !Sub "${AWS::StackName}-ApiUrl"
+
+  BucketName:
+    Description: S3 bucket for document uploads
+    Value: !Ref DocumentsBucket
+    Export:
+      Name: !Sub "${AWS::StackName}-BucketName"
+
+  TableName:
+    Description: DynamoDB table for tasks
+    Value: !Ref TasksTable
+    Export:
+      Name: !Sub "${AWS::StackName}-TableName"
+
+  FunctionArn:
+    Description: Lambda function ARN
+    Value: !GetAtt CampusFlowFunction.Arn

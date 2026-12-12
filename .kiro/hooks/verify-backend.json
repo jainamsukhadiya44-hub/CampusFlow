@@ -1,0 +1,13 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Verify Backend Health on Session Start",
+      "trigger": "SessionStart",
+      "action": {
+        "type": "command",
+        "command": "python -c \"import sys, os; sys.path.insert(0, 'f:/Sem-1/CampusFlow/backend'); result = 'BACKEND_READY' if os.path.exists('f:/Sem-1/CampusFlow/backend/main.py') else 'BACKEND_MISSING'; print(f'CampusFlow backend status: {result}. Demo mode active if AWS_ACCESS_KEY_ID is unset.')\""
+      }
+    }
+  ]
+}
